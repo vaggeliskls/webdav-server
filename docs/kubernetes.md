@@ -19,6 +19,38 @@ helm install webdav ./kubernetes \
   -n webdav --create-namespace
 ```
 
+> **The chart ships no default users.** With the default `basicAuth.enabled: true`
+> you must set `basicAuth.users`, otherwise the install stops with
+> `basicAuth.users is empty`. The alternatives are enabling `ldap` / `oauth`, or
+> `basicAuth.enabled=false` for a public-only server. Every example below sets
+> one of these.
+
+### Passwords and other secrets
+
+`basicAuth.users`, `ldap.bindPassword`, `oauth.clientSecret` and `oauth.cryptoPassphrase` are stored in a Kubernetes Secret, but they reach it through your Helm values. Keep them out of values files you commit — pass them at install time instead:
+
+```bash
+helm install webdav oci://ghcr.io/vaggeliskls/charts/webdav-server \
+  -n webdav --create-namespace \
+  -f my-values.yaml \
+  --set basicAuth.users="alice:$ALICE_PASSWORD bob:$BOB_PASSWORD"
+```
+
+Passwords cannot contain spaces (users are space-separated). Replace every `<password>` placeholder in the examples below with your own value.
+
+To keep secrets out of Helm entirely, create the Secret yourself and point the chart at it. The chart then creates no Secret of its own:
+
+```bash
+kubectl create secret generic webdav-credentials -n webdav \
+  --from-literal=BASIC_USERS="alice:$ALICE_PASSWORD bob:$BOB_PASSWORD"
+
+helm install webdav oci://ghcr.io/vaggeliskls/charts/webdav-server \
+  -n webdav --create-namespace \
+  --set existingSecret=webdav-credentials
+```
+
+The Secret may contain `BASIC_USERS`, `LDAP_BIND_PASSWORD`, `OIDCClientSecret` and `OIDCCryptoPassphrase` — only the keys your auth method needs.
+
 ---
 
 ## 1. 🌍 Public read-only server (no auth)
@@ -62,7 +94,7 @@ folderPermissions: "/files:*:rw"
 autoCreateFolders: true
 basicAuth:
   enabled: true
-  users: "alice:alice123 bob:bob123"
+  users: "alice:<password> bob:<password>"
 ingress:
   enabled: true
   host: webdav.example.com
@@ -86,7 +118,7 @@ folderPermissions: "/alice:alice:rw,/bob:bob:rw,/shared:*:ro"
 autoCreateFolders: true
 basicAuth:
   enabled: true
-  users: "alice:alice123 bob:bob123"
+  users: "alice:<password> bob:<password>"
 ingress:
   enabled: true
   host: webdav.example.com
@@ -102,7 +134,7 @@ folderPermissions: "/public:public:ro,/private:alice:rw"
 autoCreateFolders: true
 basicAuth:
   enabled: true
-  users: "alice:alice123"
+  users: "alice:<password>"
 ingress:
   enabled: true
   host: webdav.example.com
@@ -138,6 +170,12 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
 ```
 
+### Rate limiting and upload size
+
+The server does not limit how often a client may call it. Add a per-client rate limit in your ingress controller to slow down password guessing and request floods — every controller has its own setting for this (for example, ingress-nginx uses the `nginx.ingress.kubernetes.io/limit-rps` annotation).
+
+Upload size is capped in the server, not the ingress: `requestHardening.limitRequestBody` (bytes, `"0"` = unlimited, the default). If you set a limit, make sure the ingress does not apply a smaller one of its own.
+
 ---
 
 ## 6. 🔐 TLS (HTTPS)
@@ -152,6 +190,8 @@ ingress:
     enabled: true
     secretName: webdav-tls
 ```
+
+Use TLS for any server with authentication — Basic auth sends the password with every request, so over plain HTTP it can be read in transit.
 
 Provide the TLS secret separately:
 
@@ -189,10 +229,47 @@ ldap:
   attribute: "uid"
   baseDN: "ou=users,dc=example,dc=com"
   bindDN: "uid=searchuser,ou=users,dc=example,dc=com"
-  bindPassword: "securepassword"
+  bindPassword: "<bind-password>"
 ingress:
   enabled: true
   host: webdav.example.com
+```
+
+> Keep `basicAuth.enabled: false` for LDAP-only login. If both are enabled, the
+> local `basicAuth.users` are accepted **alongside** LDAP users — useful for a
+> break-glass admin account, but every local user can then log in to any folder
+> open to `*`.
+
+---
+
+## 9. 🧱 Network policy
+
+Restrict which pods may reach the server, and optionally what the server may reach. Requires a CNI that enforces NetworkPolicy (Calico, Cilium, …).
+
+```yaml
+# values-networkpolicy.yaml
+networkPolicy:
+  enabled: true
+  # Only the ingress controller's namespace may connect (empty = anyone)
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  # Outbound: DNS only. Add your LDAP server / OIDC provider to extraEgress.
+  restrictEgress: true
+  extraEgress: []
+```
+
+---
+
+## 10. 🛡️ Content-Security-Policy
+
+Every response carries a Content-Security-Policy that blocks all script, so an uploaded `.html` or `.svg` cannot act with another user's login when opened in a browser. Images, media, PDFs and the directory listing still render.
+
+```yaml
+requestHardening:
+  # "" = built-in default, "off" = send no policy, or your own policy string
+  contentSecurityPolicy: ""
 ```
 
 ---

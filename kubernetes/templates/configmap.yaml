@@ -14,6 +14,9 @@ data:
   LIMIT_REQUEST_BODY: {{ .Values.requestHardening.limitRequestBody | quote }}
   LIMIT_XML_REQUEST_BODY: {{ .Values.requestHardening.limitXmlRequestBody | quote }}
   DAV_DEPTH_INFINITY: {{ .Values.requestHardening.davDepthInfinity | quote }}
+  {{- with .Values.requestHardening.contentSecurityPolicy }}
+  CONTENT_SECURITY_POLICY: {{ . | quote }}
+  {{- end }}
   BASIC_AUTH_ENABLED: {{ .Values.basicAuth.enabled | quote }}
   DIGEST_AUTH_ENABLED: {{ .Values.digestAuth.enabled | quote }}
   LDAP_ENABLED: {{ .Values.ldap.enabled | quote }}

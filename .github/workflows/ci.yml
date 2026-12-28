@@ -4,6 +4,10 @@ on:
   release:
     types: [published]
 
+# Least privilege by default; each job asks for what it needs.
+permissions:
+  contents: read
+
 env:
   REGISTRY: ghcr.io
   TAG_NAME: ${{ github.ref_name }}
@@ -12,6 +16,9 @@ jobs:
   webdav:
     name: WebDav Server
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout current repository
         uses: actions/checkout@v7
@@ -73,19 +80,29 @@ jobs:
       - name: Install Helm
         uses: azure/setup-helm@v5
 
+      # Values reach the shell through env, never by direct ${{ }} expansion
+      # inside the script (a crafted tag name could otherwise inject commands).
       - name: Login to GitHub Container Registry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ${{ env.REGISTRY }} \
-            --username ${{ github.actor }} \
+          echo "$GH_TOKEN" | helm registry login "$REGISTRY" \
+            --username "$GH_ACTOR" \
             --password-stdin
 
       - name: Package Helm chart
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           helm package kubernetes \
-            --version ${{ steps.version.outputs.version }} \
-            --app-version ${{ steps.version.outputs.version }}
+            --version "$VERSION" \
+            --app-version "$VERSION"
 
       - name: Push Helm chart to GHCR
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
         run: |
-          helm push webdav-server-${{ steps.version.outputs.version }}.tgz \
-            oci://${{ env.REGISTRY }}/${{ github.repository_owner }}/charts
+          helm push "webdav-server-${VERSION}.tgz" \
+            "oci://${REGISTRY}/${OWNER}/charts"

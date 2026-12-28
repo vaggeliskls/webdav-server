@@ -267,9 +267,21 @@ services:
 
 ---
 
-## 8. 🔁 Behind Traefik reverse proxy
+## 8. 🔁 Behind a reverse proxy
 
-Expose the server via Traefik with rate limiting. The `webdav` container is not directly port-exposed.
+The server speaks plain HTTP on port `8080` and does not limit how often a client may call it. That is fine on `localhost`, but anything reachable from a network should sit behind a reverse proxy of your choice (Traefik, nginx, Caddy, HAProxy, a cloud load balancer, …).
+
+What to configure in the proxy:
+
+| Proxy feature | Why it matters |
+| --- | --- |
+| **HTTPS** | Basic auth sends the password with every request. Without TLS anyone on the path can read it. |
+| **HTTP → HTTPS redirect** | Clients that start on `http://` never send credentials in clear text. |
+| **Rate limit per client IP** | Slows down password guessing and request floods. |
+| **Cap on simultaneous requests** | One client cannot hold every worker busy. |
+| **IP allow-list** (optional) | Restrict the server to an office network or VPN. |
+
+On the WebDAV side, do not publish a port — attach the container to the proxy's network and let the proxy forward to `webdav:8080`:
 
 ```yaml
 # docker-compose.yml
@@ -279,49 +291,26 @@ services:
     volumes:
       - ./data:/var/lib/dav/data
     networks:
-      - proxy
+      - proxy          # the network your reverse proxy is attached to
     environment:
       SERVER_NAME: files.mydomain.com
       FOLDER_PERMISSIONS: "/files:*:rw"
       AUTO_CREATE_FOLDERS: "true"
       BASIC_AUTH_ENABLED: "true"
-      BASIC_USERS: "alice:alice123"
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.webdav.rule=Host(`files.mydomain.com`)"
-      - "traefik.http.routers.webdav.entrypoints=web"
-      - "traefik.http.services.webdav.loadbalancer.server.port=8080"
-      # --- Rate limiting + connection cap (per client IP) ------------------
-      - "traefik.http.middlewares.webdav-ratelimit.ratelimit.average=20"
-      - "traefik.http.middlewares.webdav-ratelimit.ratelimit.burst=40"
-      - "traefik.http.middlewares.webdav-ratelimit.ratelimit.period=1s"
-      - "traefik.http.middlewares.webdav-inflight.inflightreq.amount=50"
-      - "traefik.http.routers.webdav.middlewares=webdav-ratelimit,webdav-inflight"
-
-  traefik:
-    image: traefik:v3.6.9
-    command:
-      - "--providers.docker=true"
-      - "--providers.docker.exposedbydefault=false"
-      - "--entrypoints.web.address=:80"
-    ports:
-      - "80:80"
-    volumes:
-      # Read-only: Traefik only needs to read the Docker API, never write it.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks:
-      - proxy
+      BASIC_USERS: "alice:<password>"
+      LIMIT_REQUEST_BODY: "1073741824"   # 1 GiB per upload
 
 networks:
   proxy:
-    driver: bridge
+    external: true
 ```
 
-> **Tuning:** `average`/`burst`/`period` throttle the request *rate* per client
-> IP; `inflightreq.amount` caps *simultaneous* in-flight requests. The limit is
-> keyed on the direct client IP by default — only add an
-> `ipstrategy.depth` if a CDN/proxy sits **in front of** Traefik, otherwise a
-> spoofed `X-Forwarded-For` can bypass it.
+Whichever proxy you use:
+
+- **Keep the `Host` header** and forward all WebDAV methods (`PROPFIND`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, …), not only `GET`/`POST`.
+- **Do not buffer or cap request bodies** in the proxy, so large uploads are streamed. Limit upload size in the server with `LIMIT_REQUEST_BODY`.
+- **`COPY` / `MOVE` over HTTPS need no extra setting** — the server already rewrites the `Destination: https://…` header for the plain-HTTP hop.
+- **Key rate limits on the real client IP.** Trust `X-Forwarded-For` only if another proxy or CDN sits in front of yours; otherwise a spoofed header bypasses the limit.
 
 ---
 
@@ -372,7 +361,7 @@ Open `https://files.example.com/files/` in a browser. You are redirected to Dex,
 
 > **Notes**
 > - `OIDCProviderMetadataURL` is Dex's `issuer` + `/.well-known/openid-configuration`. It must match the issuer exactly (Dex is often served under `/dex`, e.g. `https://example.com/dex`), and it must be reachable from both the container and the browser.
-> - `OIDCRedirectURI` must be inside a folder that uses OIDC auth (here `/files`). A redirect URI outside every `FOLDER_PERMISSIONS` entry returns 403 after login. It must also be listed in the Dex client's `redirectURIs`.
+> - `OIDCRedirectURI` is the login callback: any unused path works, inside a folder (as here) or not (e.g. `/redirect_uri`). It must be listed in the Dex client's `redirectURIs`.
 > - Dex always provides the `email` claim, but `preferred_username` depends on the connector (the local password DB, for example, does not set it). With `OIDCRemoteUserClaim: "email"`, list emails to restrict folders: `"/files:alice@example.com bob@example.com:rw"`.
 > - OIDC is a browser login flow. WebDAV clients such as Windows Explorer, macOS Finder or rclone cannot complete the redirect, so use Basic/LDAP auth for them.
 > - For local testing, `http://localhost/files/redirect_uri` works as a redirect URI. If Dex runs on the same machine, use `http://host.docker.internal:5556/dex` as the issuer, because `localhost` inside the container is the container itself.

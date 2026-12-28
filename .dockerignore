@@ -1,0 +1,6 @@
+# Only the files the Dockerfile COPYs are needed in the build context.
+*
+!Dockerfile
+!docker-entrypoint.sh
+!webdav.conf
+!virtualhost.conf

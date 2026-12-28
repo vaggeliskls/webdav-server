@@ -26,7 +26,12 @@ requestHardening:
   # Quoted so Helm emits the exact digits — large ints otherwise render in
   # scientific notation (e.g. 1.048576e+06), which Apache rejects.
   # Max upload (PUT) body size in bytes. "0" = unlimited (default).
+  # Set e.g. "1073741824" (1 GiB) to prevent disk-fill via huge uploads.
   limitRequestBody: "0"
+  # Content-Security-Policy sent with every response. Empty = the image
+  # default, which blocks all script so an uploaded .html/.svg cannot act with
+  # another user's login. "off" = send no policy.
+  contentSecurityPolicy: ""
   # Max WebDAV XML control body size in bytes (PROPFIND/PROPPATCH/LOCK).
   # Does not affect file uploads. Default 1 MiB.
   limitXmlRequestBody: "1048576"
@@ -34,12 +39,25 @@ requestHardening:
   davDepthInfinity: "Off"
 
 # ---------------------------------------------------------------------------
+# Secrets
+# By default the chart creates a Secret from the values below (basicAuth.users,
+# ldap.bindPassword, oauth.clientSecret, oauth.cryptoPassphrase).
+# Set existingSecret to the name of a Secret you manage yourself (kubectl,
+# External Secrets, Sealed Secrets, …) to keep them out of Helm values. It may
+# contain the keys BASIC_USERS, LDAP_BIND_PASSWORD, OIDCClientSecret,
+# OIDCCryptoPassphrase — only those your auth method needs.
+# ---------------------------------------------------------------------------
+existingSecret: ""
+
+# ---------------------------------------------------------------------------
 # Basic / Digest Authentication
 # ---------------------------------------------------------------------------
 basicAuth:
   enabled: true
   # Users format: "username:password" space-separated (stored in Secret)
-  users: "alice:alice123 bob:bob123"
+  # No default accounts: set your own, e.g. "alice:<password> bob:<password>".
+  # With ldap.enabled these local users are accepted alongside LDAP users.
+  users: ""
 
 digestAuth:
   enabled: false
@@ -58,6 +76,8 @@ ldap:
 # ---------------------------------------------------------------------------
 # OAuth / OpenID Connect Authentication
 # ---------------------------------------------------------------------------
+# Login sessions are kept in each pod's memory: keep replicaCount at 1 when
+# this is enabled, or users are sent back to the login page.
 oauth:
   enabled: false
   providerMetadataURL: "http://keycloak/keycloak-auth/realms/master/.well-known/openid-configuration"
@@ -117,6 +137,23 @@ ingress:
   tls:
     enabled: false
     secretName: "webdav-tls"
+
+# ---------------------------------------------------------------------------
+# NetworkPolicy (needs a CNI that enforces it, e.g. Calico or Cilium)
+# ---------------------------------------------------------------------------
+networkPolicy:
+  enabled: false
+  # Who may reach the server on port 8080. Empty = any pod / any source.
+  # Example — only the ingress controller's namespace:
+  #   ingressFrom:
+  #     - namespaceSelector:
+  #         matchLabels:
+  #           kubernetes.io/metadata.name: ingress-nginx
+  ingressFrom: []
+  # Outbound traffic. false = unrestricted. true = DNS only, plus extraEgress —
+  # add your LDAP server / OIDC provider there if you use them.
+  restrictEgress: false
+  extraEgress: []
 
 # ---------------------------------------------------------------------------
 # Resources

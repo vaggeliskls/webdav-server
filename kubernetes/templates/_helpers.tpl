@@ -56,3 +56,10 @@ fsGroup: {{ . }}
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+Name of the Secret holding credentials: the user's own or the chart's.
+*/}}
+{{- define "webdav.secretName" -}}
+{{- .Values.existingSecret | default (printf "%s-secret" (include "webdav.name" .)) }}
+{{- end }}
