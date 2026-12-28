@@ -11,12 +11,25 @@ export DAV_LOCK_DB="${DAV_LOCK_DB:-/tmp/DavLock}"
 export DIRECTORY_SLASH="${DIRECTORY_SLASH:-On}"
 
 # Request-hardening knobs (consumed by webdav.conf.template via envsubst).
-# Defaults are chosen to preserve prior behaviour except where the secure
-# default is harmless: LIMIT_REQUEST_BODY=0 keeps uploads unlimited;
-# DAV_DEPTH_INFINITY=Off blocks only recursive PROPFIND.
+# LIMIT_REQUEST_BODY=0 keeps uploads unlimited (default); set a byte count to
+# stop one client filling the disk. DAV_DEPTH_INFINITY=Off blocks only
+# recursive PROPFIND.
 export LIMIT_REQUEST_BODY="${LIMIT_REQUEST_BODY:-0}"
 export LIMIT_XML_REQUEST_BODY="${LIMIT_XML_REQUEST_BODY:-1048576}"
 export DAV_DEPTH_INFINITY="${DAV_DEPTH_INFINITY:-Off}"
+
+# Content-Security-Policy sent with every response. Uploaded files are served
+# from the same origin as the server, so without it an uploaded .html / .svg
+# could run script in another user's browser with that user's login. The
+# default blocks all script; images, media, PDFs, the directory listing and
+# same-origin stylesheets and fonts still load, so plain static pages keep
+# their styling. Set CONTENT_SECURITY_POLICY=off to send no policy.
+CONTENT_SECURITY_POLICY="${CONTENT_SECURITY_POLICY:-default-src 'none'; img-src 'self' data:; media-src 'self'; object-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'}"
+if [ "$CONTENT_SECURITY_POLICY" = "off" ]; then
+    export CSP_HEADER=""
+else
+    export CSP_HEADER="Header always set Content-Security-Policy \"${CONTENT_SECURITY_POLICY}\""
+fi
 
 # ---------------------------------------------------------------------------
 # Write the auth directives block for a protected directory.
@@ -182,10 +195,21 @@ write_directory_block() {
     local users="$2"
     local methods="$3"
 
+    local close_tag="</Directory>"
+    if [ "$CASE_INSENSITIVE_FS" = "true" ]; then
+        # The storage ignores case, so /Secret and /secret are the same folder.
+        # A plain <Directory> compares case-sensitively and would let /SECRET
+        # fall through to the parent's rules; match it case-insensitively.
+        local dir_regex
+        dir_regex=$(printf '%s' "${dir_path%/}" | sed 's/[][\\.*^$()+?{}|]/\\&/g')
+        echo "<DirectoryMatch \"(?i)^${dir_regex}(/|\$)\">" >> "$FOLDERS_CONF"
+        close_tag="</DirectoryMatch>"
+    else
+        echo "<Directory \"${dir_path}\">" >> "$FOLDERS_CONF"
+    fi
     cat >> "$FOLDERS_CONF" << EOF
-<Directory "${dir_path}">
     Dav On
-    Options +Indexes
+    Options Indexes
 EOF
 
     if [ "$users" = "public" ]; then
@@ -214,8 +238,64 @@ EOF
 EOF
     fi
 
-    echo "</Directory>" >> "$FOLDERS_CONF"
+    echo "$close_tag" >> "$FOLDERS_CONF"
     echo "" >> "$FOLDERS_CONF"
+}
+
+# ---------------------------------------------------------------------------
+# Decide whether the data directory ignores case (macOS / Windows bind mounts,
+# SMB/CIFS volumes). Sets CASE_INSENSITIVE_FS=true|false.
+#   CASE_INSENSITIVE_PATHS=auto  (default) probe the data directory
+#   CASE_INSENSITIVE_PATHS=true  always match folder rules case-insensitively
+#   CASE_INSENSITIVE_PATHS=false never
+# ---------------------------------------------------------------------------
+detect_case_insensitive_fs() {
+    local data_dir="${DAV_DIR}/data"
+    case "${CASE_INSENSITIVE_PATHS:-auto}" in
+        true)  CASE_INSENSITIVE_FS=true;  return ;;
+        false) CASE_INSENSITIVE_FS=false; return ;;
+    esac
+
+    CASE_INSENSITIVE_FS=false
+    local probe="${data_dir}/.webdav-case-probe-$$"
+    if touch "$probe" 2>/dev/null; then
+        [ -e "${data_dir}/.WEBDAV-CASE-PROBE-$$" ] && CASE_INSENSITIVE_FS=true
+        rm -f "$probe"
+    else
+        # Read-only data: look for an existing entry reachable under another case.
+        local entry name swapped
+        for entry in "$data_dir"/*; do
+            [ -e "$entry" ] || continue
+            name=$(basename "$entry")
+            swapped=$(printf '%s' "$name" | tr '[:lower:][:upper:]' '[:upper:][:lower:]')
+            [ "$swapped" = "$name" ] && continue
+            [ -e "${data_dir}/${swapped}" ] && CASE_INSENSITIVE_FS=true
+            break
+        done
+    fi
+    if [ "$CASE_INSENSITIVE_FS" = "true" ]; then
+        echo "--> Data directory is case-insensitive — folder rules match any letter case"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Warn about / refuse well-known placeholder secrets from the example config.
+# ---------------------------------------------------------------------------
+check_insecure_defaults() {
+    if [ "$OAUTH_ENABLED" = "true" ] && \
+       [ "$OIDCCryptoPassphrase" = "randomly_generated_secure_passphrase" ]; then
+        echo "ERROR: OIDCCryptoPassphrase is still the example value. Set a random secret." >&2
+        exit 1
+    fi
+    case " $BASIC_USERS " in
+        *" alice:alice123 "*|*" bob:bob123 "*)
+            echo "WARNING: BASIC_USERS contains the example credentials (alice:alice123 / bob:bob123)." >&2
+            echo "WARNING: Anyone can log in with them — replace them before exposing this server." >&2
+            if [ "$LDAP_ENABLED" = "true" ] && [ "$BASIC_AUTH_ENABLED" = "true" ]; then
+                echo "WARNING: They are also accepted alongside LDAP. Set BASIC_AUTH_ENABLED=false for LDAP-only login." >&2
+            fi
+            ;;
+    esac
 }
 
 # ---------------------------------------------------------------------------
@@ -233,32 +313,13 @@ generate_folders_config() {
         cat >> "$FOLDERS_CONF" << EOF
 <Directory "${DAV_DIR}/data/">
     Dav On
-    Options +Indexes
+    Options Indexes
 EOF
-        if [ "$LDAP_ENABLED" = "true" ]; then
-            echo "--> LDAP auth enabled"
-            write_auth_directives "$FOLDERS_CONF"
-            cat >> "$FOLDERS_CONF" << EOF
-    <Limit ${RO_METHODS}>
-        Require valid-user
-    </Limit>
-    <LimitExcept ${RO_METHODS}>
-        Require all denied
-    </LimitExcept>
-EOF
-        elif [ "$OAUTH_ENABLED" = "true" ]; then
-            echo "--> OAuth/OIDC auth enabled"
-            write_auth_directives "$FOLDERS_CONF"
-            cat >> "$FOLDERS_CONF" << EOF
-    <Limit ${RO_METHODS}>
-        Require valid-user
-    </Limit>
-    <LimitExcept ${RO_METHODS}>
-        Require all denied
-    </LimitExcept>
-EOF
-        elif [ "$BASIC_AUTH_ENABLED" = "true" ]; then
-            echo "--> Basic auth enabled"
+        # Any enabled auth method protects the root. Public access is used only
+        # when every auth method is off — never as a silent fallback.
+        if [ "$LDAP_ENABLED" = "true" ] || [ "$OAUTH_ENABLED" = "true" ] || \
+           [ "$BASIC_AUTH_ENABLED" = "true" ] || [ "$DIGEST_AUTH_ENABLED" = "true" ]; then
+            echo "--> Authentication enabled — root requires a valid user"
             write_auth_directives "$FOLDERS_CONF"
             cat >> "$FOLDERS_CONF" << EOF
     <Limit ${RO_METHODS}>
@@ -290,7 +351,12 @@ EOF
     # mode:  ro | rw
     echo "--> Generating per-folder access config from FOLDER_PERMISSIONS"
 
-    echo "$FOLDER_PERMISSIONS" | tr ',' '\n' | while IFS=':' read -r FOLDER_PATH FOLDER_USERS FOLDER_MODE; do
+    # Shortest path first: <DirectoryMatch> sections are merged in config order,
+    # so a parent must be written before its sub-folders for them to override it.
+    echo "$FOLDER_PERMISSIONS" | tr ',' '\n' | sed 's/^ *//' | \
+        awk -F: '{ print length($1) "\t" $0 }' | sort -n -s | cut -f2- | \
+        while IFS=':' read -r FOLDER_PATH FOLDER_USERS FOLDER_MODE; do
+        [ -z "$FOLDER_PATH" ] && continue
         # Strip surrounding whitespace
         FOLDER_PATH=$(echo "$FOLDER_PATH" | tr -d ' ')
         FOLDER_MODE=$(echo "$FOLDER_MODE" | tr -d ' ')
@@ -402,7 +468,10 @@ apply_browser_block() {
 envsubst < "${CONF_DIR}/webdav.conf.template"      > "${CONF_DIR}/webdav.conf"
 envsubst < "${CONF_DIR}/virtualhost.conf.template" > "${CONF_DIR}/virtualhost.conf"
 
+check_insecure_defaults
+
 # Generate per-folder Apache config
+detect_case_insensitive_fs
 generate_folders_config
 
 # Set up Basic Auth password file if needed
@@ -429,11 +498,8 @@ apply_browser_block
 # Load mod_auth_openidc globally when OAuth is enabled.
 # LoadModule must be at server level, not inside Directory blocks.
 if [ "$OAUTH_ENABLED" = "true" ]; then
-    MODULE_SRC="/usr/lib/apache2/modules/mod_auth_openidc.so"
-    MODULE_DST="${CONF_DIR}/../modules/mod_auth_openidc.so"
-    if [ -f "$MODULE_SRC" ] && [ ! -f "$MODULE_DST" ]; then
-        ln -s "$MODULE_SRC" "$MODULE_DST"
-    fi
+    # modules/mod_auth_openidc.so is linked at image build time (the modules
+    # directory is not writable at runtime).
     if ! grep -q "auth_openidc_module" "${CONF_DIR}/httpd.conf"; then
         echo "LoadModule auth_openidc_module modules/mod_auth_openidc.so" >> "${CONF_DIR}/httpd.conf"
     fi
