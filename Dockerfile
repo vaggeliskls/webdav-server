@@ -5,8 +5,11 @@ LABEL maintainer="vaggeliskls <https://github.com/vaggeliskls>"
 LABEL description="A WebDAV server running on Apache httpd, configured for non-root execution."
 LABEL license="MIT"
 
-# Install gettext for envsubst
-RUN apt-get update && apt-get install -y gettext-base libapache2-mod-auth-openidc curl && \
+# gettext-base: envsubst for the config templates. ca-certificates is listed
+# explicitly because --no-install-recommends would otherwise drop it, and
+# HTTPS calls to an OIDC provider or LDAPS server need it.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gettext-base libapache2-mod-auth-openidc curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 # Create a non-root user and group. The IDs are fixed because the Helm chart
