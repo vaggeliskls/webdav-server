@@ -4,10 +4,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    ports:
+      # Plain HTTP, for local use. For anything reachable from a network, put a
+      # reverse proxy in front for HTTPS and rate limiting — see
+      # docs/examples.md ("Behind a reverse proxy").
+      - "80:8080"
     volumes:
       - ./webdav-data:/var/lib/dav/data
-    networks:
-      - webdav-network
     env_file:
       - .env
     # --- Runtime hardening -------------------------------------------------
@@ -23,48 +26,3 @@ services:
         limits:
           cpus: "1.0"
           memory: 1g
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.webdav.service=webdav"
-      # Register Middleware ====================================================
-      - "traefik.http.services.webdav.loadbalancer.server.port=8080"
-      - "traefik.http.services.webdav.loadbalancer.passhostheader=true"
-      ## Use PathPrefix rule to catch all requests
-      - "traefik.http.routers.webdav.rule=PathPrefix(`/`)"
-      - "traefik.http.routers.webdav.entrypoints=web,websecure"
-      # Rate limiting + connection cap (per client IP) ========================
-      # average/burst/period throttle request rate; inflightreq caps
-      # simultaneous in-flight requests. Tune to your real traffic.
-      - "traefik.http.middlewares.webdav-ratelimit.ratelimit.average=20"
-      - "traefik.http.middlewares.webdav-ratelimit.ratelimit.burst=40"
-      - "traefik.http.middlewares.webdav-ratelimit.ratelimit.period=1s"
-      # Limit is keyed on the direct client IP (Traefik's default). Clients
-      # connect to Traefik directly here, so do NOT trust X-Forwarded-For —
-      # a spoofed XFF would let an attacker rotate keys and bypass the limit.
-      # Only if a CDN/proxy sits IN FRONT of Traefik, add (depth = trusted hops):
-      #   traefik.http.middlewares.webdav-ratelimit.ratelimit.sourcecriterion.ipstrategy.depth=1
-      - "traefik.http.middlewares.webdav-inflight.inflightreq.amount=50"
-      - "traefik.http.routers.webdav.middlewares=webdav-ratelimit,webdav-inflight"
-
-  webdav-proxy:
-    image: traefik:v3
-    platform: linux/amd64
-    command:
-      - "--providers.docker=true"
-      - "--providers.docker.exposedbydefault=false"
-      - "--entrypoints.web.address=:80"
-      - "--entrypoints.websecure.address=:443"
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      # Read-only: Traefik only needs to read the Docker API, never write it.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - webdav-network
-
-networks:
-  webdav-network:
-    driver: bridge
