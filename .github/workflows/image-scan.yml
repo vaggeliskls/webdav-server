@@ -1,0 +1,40 @@
+name: Image Scan
+
+# Scans the image built from main for known vulnerabilities.
+#   push      — every change that lands on main
+#   schedule  — weekly, because new CVEs appear even when the repo is quiet
+#   dispatch  — run by hand from the Actions tab
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+# Read-only: this workflow runs a third-party scanner and needs no write access.
+permissions:
+  contents: read
+
+# Only the latest commit on main matters — a newer run replaces an older one.
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trivy:
+    name: "Trivy"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t webdav-scan .
+      # Fails on a CRITICAL/HIGH vulnerability that already has a fix (in the
+      # base image or an apt package). Unfixed ones are ignored.
+      - name: "Vulnerability scan (Trivy)"
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: webdav-scan
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
