@@ -17,6 +17,8 @@ spec:
       labels:
         {{- include "webdav.selectorLabels" . | nindent 8 }}
     spec:
+      # The server never talks to the Kubernetes API.
+      automountServiceAccountToken: false
       {{- if .Values.podSecurityContext }}
       securityContext:
         {{- include "webdav.podSecurityContext" . | nindent 8 }}
@@ -35,7 +37,7 @@ spec:
             - configMapRef:
                 name: {{ include "webdav.name" . }}-config
             - secretRef:
-                name: {{ include "webdav.name" . }}-secret
+                name: {{ include "webdav.secretName" . }}
           {{- if .Values.persistence.enabled }}
           volumeMounts:
             - name: data
