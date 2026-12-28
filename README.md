@@ -112,14 +112,16 @@ BASIC_AUTH_ENABLED=true
 OAUTH_ENABLED=true
 OIDCProviderMetadataURL="http://keycloak/.well-known/openid-configuration"
 OIDCRedirectURI="http://my-domain.local/redirect_uri"
-OIDCCryptoPassphrase="passphrase"
+OIDCCryptoPassphrase="<random, e.g. openssl rand -hex 32>"
 OIDCClientID="webdav-client"
 OIDCClientSecret="secret"
 OIDCRemoteUserClaim="preferred_username"
 OIDCScope="openid email profile"
 ```
 
-> When using `FOLDER_PERMISSIONS`, `OIDCRedirectURI` must point inside an OIDC-protected folder (e.g. `/files/redirect_uri`).
+> - `OIDCRedirectURI` is the login callback. It can be any unused path (it does not have to be inside a `FOLDER_PERMISSIONS` folder) and must be registered with the provider.
+> - `OIDCRemoteUserClaim` is the claim matched against the users in `FOLDER_PERMISSIONS`. Not every provider sends `preferred_username`; use a claim yours does send (e.g. `email`, only if the provider verifies it).
+> - Any other [mod_auth_openidc](https://github.com/OpenIDC/mod_auth_openidc) directive can be set as an environment variable of the same name (e.g. `OIDCSessionType=client-cookie`).
 >
 > Dex example: see **OAuth / OIDC with Dex** in [Examples](docs/examples.md). More provider examples: [mod_auth_openidc](https://github.com/OpenIDC/mod_auth_openidc)
 

@@ -76,6 +76,8 @@ ldap:
 # ---------------------------------------------------------------------------
 # OAuth / OpenID Connect Authentication
 # ---------------------------------------------------------------------------
+# Login sessions are kept in each pod's memory: keep replicaCount at 1 when
+# this is enabled, or users are sent back to the login page.
 oauth:
   enabled: false
   providerMetadataURL: "http://keycloak/keycloak-auth/realms/master/.well-known/openid-configuration"

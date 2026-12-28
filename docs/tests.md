@@ -23,6 +23,7 @@ New scenario scripts are picked up automatically — no changes to `run-all.sh` 
 | [`tests/scenario-5-ldap.sh`](../tests/scenario-5-ldap.sh) | LDAP authentication — valid/invalid credentials, per-user isolation | `osixia/openldap` (pulled automatically) |
 | [`tests/scenario-6-write-ops.sh`](../tests/scenario-6-write-ops.sh) | Write operations — PUT, MKCOL, COPY, MOVE, LOCK, PROPPATCH, DELETE | — |
 | [`tests/scenario-7-hardening.sh`](../tests/scenario-7-hardening.sh) | Hardening — Digest in single-root mode, folder rules under a different letter case, symlinks, Content-Security-Policy, read-only server binaries | — |
+| [`tests/scenario-8-oidc.sh`](../tests/scenario-8-oidc.sh) | OAuth / OIDC — full browser login against Dex, per-user isolation by claim, callback path, logout, special characters in the client secret | `ghcr.io/dexidp/dex`, `curlimages/curl` (pulled automatically) |
 
 The image is also scanned for known vulnerabilities with [Trivy](https://trivy.dev/): on every push to `main` and weekly ([`image-scan.yml`](../.github/workflows/image-scan.yml), fails on a CRITICAL/HIGH vulnerability that has a fix), and report-only on pull requests.
 

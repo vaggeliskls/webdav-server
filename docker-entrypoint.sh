@@ -287,6 +287,10 @@ check_insecure_defaults() {
         echo "ERROR: OIDCCryptoPassphrase is still the example value. Set a random secret." >&2
         exit 1
     fi
+    if [ "$OAUTH_ENABLED" = "true" ] && [ "${#OIDCCryptoPassphrase}" -lt 32 ]; then
+        echo "WARNING: OIDCCryptoPassphrase is shorter than 32 characters. It encrypts the session" >&2
+        echo "WARNING: cookies — use a random value, e.g. openssl rand -hex 32." >&2
+    fi
     case " $BASIC_USERS " in
         *" alice:alice123 "*|*" bob:bob123 "*)
             echo "WARNING: BASIC_USERS contains the example credentials (alice:alice123 / bob:bob123)." >&2
@@ -410,20 +414,60 @@ generate_digest_file() {
 }
 
 # ---------------------------------------------------------------------------
-# Inject OIDC global directives into the VirtualHost block.
+# Write the OIDC directives to conf/oidc.conf and include it in the VirtualHost.
 # These cannot appear inside <Directory> blocks — VirtualHost level only.
+#
+# Every OIDC* environment variable becomes a directive of the same name. The
+# values are written with printf (never through sed or eval-echo), so secrets
+# containing & | * $ or repeated spaces reach Apache unchanged.
 # ---------------------------------------------------------------------------
 apply_oauth_config() {
-    if [ "$OAUTH_ENABLED" = "true" ]; then
-        echo "--> OAuth/OIDC enabled — injecting OIDC directives into VirtualHost"
-        local oidc_directives=""
-        for var in $(env | grep "^OIDC" | cut -d'=' -f1); do
-            var_value=$(eval echo \$$var)
-            oidc_directives="${oidc_directives}    ${var} \"${var_value}\"\n"
-        done
-        sed -i "s|</VirtualHost>|${oidc_directives}</VirtualHost>|" \
-            "${CONF_DIR}/virtualhost.conf"
-    fi
+    [ "$OAUTH_ENABLED" = "true" ] || return 0
+
+    echo "--> OAuth/OIDC enabled — writing OIDC directives to conf/oidc.conf"
+    local oidc_conf="${CONF_DIR}/oidc.conf"
+    local var value
+    : > "$oidc_conf"
+
+    for var in $(env | sed -n 's/^\(OIDC[A-Za-z0-9_]*\)=.*/\1/p'); do
+        eval "value=\${$var}"
+        # Escape \ and " for an Apache double-quoted argument.
+        value=$(printf '%s' "$value" | sed 's/[\\"]/\\&/g')
+        printf '%s "%s"\n' "$var" "$value" >> "$oidc_conf"
+    done
+
+    # The callback (OIDCRedirectURI) must be handled by mod_auth_openidc even
+    # when its path is outside every FOLDER_PERMISSIONS entry, where the root
+    # "deny all" would otherwise answer 403 after login. The match is exact and
+    # limited to GET/POST so it opens nothing else below that path.
+    local callback_path callback_regex
+    case "$OIDCRedirectURI" in
+        *://*) callback_path="/$(printf '%s' "$OIDCRedirectURI" | sed 's|^[^:]*://[^/]*/\{0,1\}||')" ;;
+        *)     callback_path="$OIDCRedirectURI" ;;
+    esac
+    callback_path="${callback_path%%[?#]*}"
+    case "$callback_path" in
+        /?*)
+            callback_regex=$(printf '%s' "$callback_path" | sed 's/[][\\.*^$()+?{}|]/\\&/g')
+            cat >> "$oidc_conf" << EOF
+<LocationMatch "^${callback_regex}\$">
+    AuthType openid-connect
+    <Limit GET POST>
+        Require valid-user
+    </Limit>
+    <LimitExcept GET POST>
+        Require all denied
+    </LimitExcept>
+</LocationMatch>
+EOF
+            ;;
+        *)
+            echo "WARNING: OIDCRedirectURI has no path — it must point to an unused path such as /redirect_uri." >&2
+            ;;
+    esac
+
+    sed -i 's|</VirtualHost>|    Include conf/oidc.conf\n</VirtualHost>|' \
+        "${CONF_DIR}/virtualhost.conf"
 }
 
 # ---------------------------------------------------------------------------

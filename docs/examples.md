@@ -361,7 +361,7 @@ Open `https://files.example.com/files/` in a browser. You are redirected to Dex,
 
 > **Notes**
 > - `OIDCProviderMetadataURL` is Dex's `issuer` + `/.well-known/openid-configuration`. It must match the issuer exactly (Dex is often served under `/dex`, e.g. `https://example.com/dex`), and it must be reachable from both the container and the browser.
-> - `OIDCRedirectURI` must be inside a folder that uses OIDC auth (here `/files`). A redirect URI outside every `FOLDER_PERMISSIONS` entry returns 403 after login. It must also be listed in the Dex client's `redirectURIs`.
+> - `OIDCRedirectURI` is the login callback: any unused path works, inside a folder (as here) or not (e.g. `/redirect_uri`). It must be listed in the Dex client's `redirectURIs`.
 > - Dex always provides the `email` claim, but `preferred_username` depends on the connector (the local password DB, for example, does not set it). With `OIDCRemoteUserClaim: "email"`, list emails to restrict folders: `"/files:alice@example.com bob@example.com:rw"`.
 > - OIDC is a browser login flow. WebDAV clients such as Windows Explorer, macOS Finder or rclone cannot complete the redirect, so use Basic/LDAP auth for them.
 > - For local testing, `http://localhost/files/redirect_uri` works as a redirect URI. If Dex runs on the same machine, use `http://host.docker.internal:5556/dex` as the issuer, because `localhost` inside the container is the container itself.

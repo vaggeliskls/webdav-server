@@ -43,3 +43,5 @@ jobs:
         run: ./tests/scenario-6-write-ops.sh --no-build
       - name: "Hardening regressions"
         run: ./tests/scenario-7-hardening.sh --no-build
+      - name: "OAuth / OIDC with Dex"
+        run: ./tests/scenario-8-oidc.sh --no-build
