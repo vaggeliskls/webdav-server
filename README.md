@@ -31,7 +31,7 @@ A lightweight, Docker-based WebDAV server built on Apache httpd with flexible pe
 docker compose up --build
 ```
 
-Access at http://localhost.
+Access at http://localhost. The compose file serves plain HTTP for local use — for a server reachable from a network, put it [behind a reverse proxy](docs/examples.md) for HTTPS and rate limiting.
 
 For more deployment scenarios see [Deployment Examples](docs/examples.md).
 
@@ -146,7 +146,30 @@ CORS_ORIGIN=*
 
 # Health check: GET /_health → 200 OK
 HEALTH_CHECK_ENABLED=false
+
+# Match folder rules regardless of letter case (/Secret == /secret).
+# auto (default) detects case-insensitive storage — macOS / Windows bind
+# mounts, SMB/CIFS volumes — at startup. true = always, false = never.
+CASE_INSENSITIVE_PATHS=auto
 ```
+
+## 🛡️ Security Defaults
+
+```env
+# Max size of a single upload in bytes. 0 = unlimited (default).
+# Set a limit (e.g. 1073741824 = 1 GiB) if users with write access are not
+# fully trusted — otherwise one upload can fill the disk.
+LIMIT_REQUEST_BODY=0
+
+# Content-Security-Policy sent with every response. The default blocks all
+# script, so an uploaded .html / .svg cannot act with another user's login when
+# opened in a browser. Set your own policy, or "off" to send none.
+# CONTENT_SECURITY_POLICY="default-src 'none'; ..."
+```
+
+- **Use HTTPS.** The server speaks plain HTTP; put it [behind a reverse proxy](docs/examples.md) that adds TLS and rate limiting.
+- **Symlinks are not followed**, so a link inside the data directory cannot expose files outside it.
+- **Folder names are visible to anyone who can list the parent.** A `PROPFIND` on a folder returns the names of its direct sub-folders even when the caller may not open them (their contents stay protected). This is how Apache `mod_dav` works. If a folder's name is itself sensitive, do not give other users access to its parent.
 
 ## 🔒 Security Testing
 
